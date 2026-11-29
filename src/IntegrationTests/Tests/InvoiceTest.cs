@@ -2462,16 +2462,6 @@ public partial class Tests
         CreatedDate = DateOnly.FromDateTime(DateTime.Now)
     };
 
-    private static async Task AssertSingleLine(InvoiceResponse invoice, Guid itemId, int version, decimal price)
-    {
-        await Assert.That(invoice.Items!).Count().IsEqualTo(1);
-        await Assert.That(invoice.Items![0].Id).IsEqualTo(itemId);
-        await Assert.That(invoice.Items![0].Version).IsEqualTo(version);
-        await Assert.That(invoice.Items![0].Price).IsEquivalentTo(price);
-        await Assert.That(invoice.Items![0].Quantity).IsEquivalentTo(2m);
-        await Assert.That(invoice.TotalPrice).IsEquivalentTo(price * 2);
-    }
-
     [Test]
     [DependsOn(nameof(InvoiceGetAll_Valid_Success))]
     [DependsOn(nameof(InvoiceGetAllForCustomer_Valid_Success))]
@@ -2483,21 +2473,29 @@ public partial class Tests
     public async Task InvoiceAdd_CustomerPrice_Success()
     {
         var (userId, sellerId, alfaId, betaId, itemId) = await AddItemWithAlfasPrice("Samwell");
+        const string itemName = "Hosting_Samwell";
 
         // Without a version, Alfa's line gets Alfa's own price and Beta's the default
         Guid alfaInvoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, alfaId, [(itemId, null)]))).Id;
         Guid betaInvoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, betaId, [(itemId, null)]))).Id;
 
-        await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, 2, 45m);
-        await AssertSingleLine(await GetInvoice(betaInvoiceId), itemId, 1, 50m);
+        await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, itemName, 45m, 2, null, 2);
+        await AssertSingleLine(await GetInvoice(betaInvoiceId), itemId, itemName, 50m, 2, null, 1);
 
         // After Alfa's new price 40 (v3), Alfa's invoice can still name Alfa's older own version
         await _itemClient.SetCustomer(itemId, alfaId, new ItemCustomerRequest { Price = 40 });
         Guid alfaOldPriceInvoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, alfaId, [(itemId, 2)]))).Id;
 
-        await AssertSingleLine(await GetInvoice(alfaOldPriceInvoiceId), itemId, 2, 45m);
+        await AssertSingleLine(await GetInvoice(alfaOldPriceInvoiceId), itemId, itemName, 45m, 2, null, 2);
         // The saved invoices keep their versions
-        await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, 2, 45m);
+        await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, itemName, 45m, 2, null, 2);
+
+        // Alfa back to the default price, then unlisted: Alfa's saved invoices still don't change
+        await _itemClient.SetCustomer(itemId, alfaId, new ItemCustomerRequest());
+        await _itemClient.RemoveCustomer(itemId, alfaId);
+
+        await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, itemName, 45m, 2, null, 2);
+        await AssertSingleLine(await GetInvoice(alfaOldPriceInvoiceId), itemId, itemName, 45m, 2, null, 2);
 
         await _invoiceClient.Delete(alfaOldPriceInvoiceId);
         await _invoiceClient.Delete(betaInvoiceId);
@@ -2541,7 +2539,7 @@ public partial class Tests
         ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Update(updateRequest)))!.Error!;
 
         await new ErrorModel("Validation failure", $"Items id {itemId} is invalid for customer id {betaId}", HttpStatusCode.BadRequest).CheckErrors(error);
-        await AssertSingleLine(await GetInvoice(invoiceId), itemId, 1, 50m);
+        await AssertSingleLine(await GetInvoice(invoiceId), itemId, "Hosting_Qhorin", 50m, 2, null, 1);
 
         await _invoiceClient.Delete(invoiceId);
     }
@@ -2568,7 +2566,17 @@ public partial class Tests
 
         // The listed customer can use it
         Guid alfaInvoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, alfaId, [(itemId, null)]))).Id;
-        await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, 1, 9m);
+        await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, "Horn", 9m, 2, null, 1);
+
+        // Unlisted later, Alfa's saved invoice reads as before, but saving it unchanged gets 400 until
+        // Alfa is listed again or the line is removed (plan BIL-124, "Out of scope")
+        await _itemClient.RemoveCustomer(itemId, alfaId);
+        InvoiceUpdateRequest updateRequest = UpdateRequestFromInvoice(await GetInvoice(alfaInvoiceId));
+
+        error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Update(updateRequest)))!.Error!;
+
+        await new ErrorModel("Validation failure", $"Items id {itemId} is invalid for customer id {alfaId}", HttpStatusCode.BadRequest).CheckErrors(error);
+        await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, "Horn", 9m, 2, null, 1);
 
         await _invoiceClient.Delete(alfaInvoiceId);
     }
@@ -2596,7 +2604,7 @@ public partial class Tests
         ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Update(updateRequest)))!.Error!;
 
         await new ErrorModel("Validation failure", $"Items id {closedItemId} is invalid for customer id {betaId}", HttpStatusCode.BadRequest).CheckErrors(error);
-        await AssertSingleLine(await GetInvoice(invoiceId), openItemId, 1, 6m);
+        await AssertSingleLine(await GetInvoice(invoiceId), openItemId, "Bow", 6m, 2, null, 1);
 
         await _invoiceClient.Delete(invoiceId);
     }

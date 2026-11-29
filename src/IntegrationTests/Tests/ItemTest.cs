@@ -504,7 +504,16 @@ public partial class Tests
         await Assert.That(listResponse.Items)
             .IsNotNull()
             .And.Count().IsEqualTo(1);
-        ItemResponse listed = listResponse.Items[0];
+        await AssertUpdatedItem(listResponse.Items[0], expected);
+        await Assert.That(listResponse.TotalCount).IsEqualTo(2);
+        await Assert.That(listResponse.Page).IsEqualTo(expectedPage);
+        await Assert.That(listResponse.PageSize).IsEqualTo(PageSize.p1);
+    }
+
+    // A saved item as listed after ItemUpdate_Valid_Success: "_new" on the name, 666 on the price,
+    // 999 on the quantity, CustomersOnly turned over, version 2, and no customers in a list
+    private static async Task AssertUpdatedItem(ItemResponse listed, ItemModel expected)
+    {
         await Assert.That(listed.Id).IsEqualTo(expected.Id);
         await Assert.That(listed.SellerId).IsEqualTo(SellerTestDataSources.SavedSellers[expected.SellerEmail].Id);
         await Assert.That(listed.Name).IsEqualTo(expected.Name + "_new");
@@ -512,28 +521,31 @@ public partial class Tests
         await Assert.That(listed.Quantity).IsEquivalentTo(expected.Quantity + 999);
         await Assert.That(listed.Version).IsEqualTo(2);
         await Assert.That(listed.CustomersOnly).IsEqualTo(!expected.CustomersOnly);
-        // A list never carries the customers
         await Assert.That(listed.Customers).IsEmpty();
-        await Assert.That(listResponse.TotalCount).IsEqualTo(2);
-        await Assert.That(listResponse.Page).IsEqualTo(expectedPage);
-        await Assert.That(listResponse.PageSize).IsEqualTo(PageSize.p1);
     }
 
+    // Each seller has one saved item. After ItemUpdate_Valid_Success the first one is customers-only
+    // and the second one isn't: a seller's list shows its items either way.
     [Test]
     [DependsOn(nameof(ItemDelete_Valid_Success))]
+    [DependsOn(nameof(ItemUpdate_Valid_Success), [typeof(string)])]
     public async Task ItemGetAllForSeller_Valid_Success()
     {
-        SellerModel seller = SellerTestDataSources.SavedSellers[SellerTestDataSources.Emails().First()];
-        ItemModel expected = GetItemFromTest(ItemTestDataSources.Names().First());
+        for (int i = 0; i < 2; i++)
+        {
+            SellerModel seller = SellerTestDataSources.SavedSellers[SellerTestDataSources.Emails().ToArray()[i]];
+            ItemModel expected = GetItemFromTest(ItemTestDataSources.Names().ToArray()[i]);
 
-        ItemListResponse listResponse = await _itemClient.Get(new ItemGetRequest() { SellerId = seller.Id });
+            ItemListResponse listResponse = await _itemClient.Get(new ItemGetRequest() { SellerId = seller.Id });
 
-        await Assert.That(listResponse.Items)
-            .IsNotNull()
-            .And.Count().IsEqualTo(1);
-        await Assert.That(listResponse.TotalCount).IsEqualTo(1);
-        await Assert.That(listResponse.Items[0].Id).IsEqualTo(expected.Id);
-        await Assert.That(listResponse.Items[0].SellerId).IsEqualTo(seller.Id);
+            await Assert.That(listResponse.Items)
+                .IsNotNull()
+                .And.Count().IsEqualTo(1);
+            await Assert.That(listResponse.TotalCount).IsEqualTo(1);
+            await Assert.That(listResponse.Page).IsEqualTo(1);
+            await Assert.That(listResponse.PageSize).IsEqualTo(PageSize.p25);
+            await AssertUpdatedItem(listResponse.Items[0], expected);
+        }
     }
 
     // After ItemUpdate_Valid_Success: the first seller's item is customers-only with nobody listed, so
@@ -556,14 +568,9 @@ public partial class Tests
 
         await Assert.That(secondList.Items).Count().IsEqualTo(1);
         await Assert.That(secondList.TotalCount).IsEqualTo(1);
-        ItemResponse listed = secondList.Items[0];
-        await Assert.That(listed.Id).IsEqualTo(open.Id);
-        await Assert.That(listed.SellerId).IsEqualTo(SellerTestDataSources.SavedSellers[open.SellerEmail].Id);
-        await Assert.That(listed.Name).IsEqualTo(open.Name + "_new");
-        await Assert.That(listed.Price).IsEquivalentTo(open.Price + 666);
-        await Assert.That(listed.Version).IsEqualTo(2);
-        await Assert.That(listed.CustomersOnly).IsFalse();
-        await Assert.That(listed.Customers).IsEmpty();
+        await Assert.That(secondList.Page).IsEqualTo(1);
+        await Assert.That(secondList.PageSize).IsEqualTo(PageSize.p25);
+        await AssertUpdatedItem(secondList.Items[0], open);
     }
 
     [Test]
@@ -789,17 +796,21 @@ public partial class Tests
         }
     }
 
-    // GET /items?customerId=: the customer's seller has only this item, at the customer's version
-    private static async Task AssertCustomerSees(Guid customerId, Guid itemId, int version, string name, decimal price)
+    // GET /items with a seller or customer filter: the seller has only this item (quantity 1, as the
+    // callers add it), at the version that filter sees
+    private static async Task AssertListed(ItemGetRequest query, Guid sellerId, bool customersOnly, Guid itemId, int version, string name, decimal price)
     {
-        ItemListResponse list = await _itemClient.Get(new ItemGetRequest { CustomerId = customerId });
+        ItemListResponse list = await _itemClient.Get(query);
 
         await Assert.That(list.Items).Count().IsEqualTo(1);
         await Assert.That(list.TotalCount).IsEqualTo(1);
         await Assert.That(list.Items[0].Id).IsEqualTo(itemId);
+        await Assert.That(list.Items[0].SellerId).IsEqualTo(sellerId);
         await Assert.That(list.Items[0].Version).IsEqualTo(version);
         await Assert.That(list.Items[0].Name).IsEqualTo(name);
         await Assert.That(list.Items[0].Price).IsEquivalentTo(price);
+        await Assert.That(list.Items[0].Quantity).IsEquivalentTo(1m);
+        await Assert.That(list.Items[0].CustomersOnly).IsEqualTo(customersOnly);
         await Assert.That(list.Items[0].Customers).IsEmpty();
     }
 
@@ -825,32 +836,34 @@ public partial class Tests
         Guid id = (await _itemClient.Add(new ItemAddRequest { SellerId = sellerId, Name = "Web hosting", Price = 50, Quantity = 1 })).Id;
 
         await AssertItemCustomers(id, 1, []);
-        await AssertCustomerSees(alfaId, id, 1, "Web hosting", 50);
-        await AssertCustomerSees(betaId, id, 1, "Web hosting", 50);
+        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 1, "Web hosting", 50);
+        await AssertListed(new() { CustomerId = betaId }, sellerId, false, id, 1, "Web hosting", 50);
 
         // Alfa's own price; setting the same price again adds no version
         await _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 45 });
         await _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 45 });
         await AssertItemCustomers(id, 1, [(alfaId, 45m)]);
-        await AssertCustomerSees(alfaId, id, 2, "Web hosting", 45);
-        await AssertCustomerSees(betaId, id, 1, "Web hosting", 50);
+        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 2, "Web hosting", 45);
+        await AssertListed(new() { CustomerId = betaId }, sellerId, false, id, 1, "Web hosting", 50);
+        // The seller's own list shows the default version, not Alfa's
+        await AssertListed(new() { SellerId = sellerId }, sellerId, false, id, 1, "Web hosting", 50);
 
         // A new default price leaves Alfa's price as it is
         await _itemClient.Update(new ItemUpdateRequest { Id = id, Name = "Web hosting", Price = 55, Quantity = 1 });
         await AssertItemCustomers(id, 3, [(alfaId, 45m)]);
-        await AssertCustomerSees(alfaId, id, 2, "Web hosting", 45);
-        await AssertCustomerSees(betaId, id, 3, "Web hosting", 55);
+        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 2, "Web hosting", 45);
+        await AssertListed(new() { CustomerId = betaId }, sellerId, false, id, 3, "Web hosting", 55);
 
         // A rename adds the default (v4) and Alfa's price under the new name (v5)
         await _itemClient.Update(new ItemUpdateRequest { Id = id, Name = "Hosting", Price = 55, Quantity = 1 });
         await AssertItemCustomers(id, 4, [(alfaId, 45m)]);
-        await AssertCustomerSees(alfaId, id, 5, "Hosting", 45);
-        await AssertCustomerSees(betaId, id, 4, "Hosting", 55);
+        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 5, "Hosting", 45);
+        await AssertListed(new() { CustomerId = betaId }, sellerId, false, id, 4, "Hosting", 55);
 
         // Alfa back to the default price: still listed, at the default
         await _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest());
         await AssertItemCustomers(id, 4, [(alfaId, 55m)]);
-        await AssertCustomerSees(alfaId, id, 4, "Hosting", 55);
+        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 4, "Hosting", 55);
 
         (int Version, string Name, decimal Price, Guid? CustomerId)[] all =
         [
@@ -884,7 +897,7 @@ public partial class Tests
         await _itemClient.SetCustomer(id, betaId, new ItemCustomerRequest());
 
         await AssertItemCustomers(id, 1, [(betaId, 7m)]);
-        await AssertCustomerSees(betaId, id, 1, "Ravens", 7);
+        await AssertListed(new() { CustomerId = betaId }, sellerId, true, id, 1, "Ravens", 7);
         await Assert.That((await _itemClient.Get(new ItemGetRequest { CustomerId = alfaId })).Items).IsEmpty();
 
         await _itemClient.Delete(id);
@@ -902,30 +915,37 @@ public partial class Tests
         await new ErrorModel("Entity not found", $"Item:{id} not found", HttpStatusCode.NotFound).CheckErrors(error);
     }
 
+    // On data of its own, so a broken rule can't change the items other tests read
     [Test]
-    [DependsOn(nameof(ItemAdd_Valid_Success), [typeof(TestCaseModel<ItemModel>)])]
+    [DependsOn(nameof(Invoice_BeforeTests_DBEmpty))]
     public async Task ItemSetCustomer_CustomerOfAnotherSeller_Fail()
     {
-        ItemModel item = GetItemFromTest(ItemTestDataSources.Names().First());
-        Guid sellerId = SellerTestDataSources.SavedSellers[item.SellerEmail].Id;
-        // The second customer is the second seller's (and so of another user)
-        Guid customerId = CustomerTestDataSources.SavedCustomers[CustomerTestDataSources.Emails().ToArray()[1]].Id;
+        var (sellerId, _, _) = await AddOwnSellerWithCustomers("Rast");
+        var (_, otherAlfaId, _) = await AddOwnSellerWithCustomers("Karl");
+        Guid id = (await _itemClient.Add(new ItemAddRequest { SellerId = sellerId, Name = "Rope", Price = 4, Quantity = 1 })).Id;
 
-        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.SetCustomer(item.Id, customerId, new ItemCustomerRequest { Price = 45 })))!.Error!;
+        // Another seller's customer, and so another user's
+        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.SetCustomer(id, otherAlfaId, new ItemCustomerRequest { Price = 45 })))!.Error!;
 
-        await new ErrorModel("Validation failure", $"Customer id {customerId} is invalid for seller id {sellerId}", HttpStatusCode.BadRequest).CheckErrors(error);
+        await new ErrorModel("Validation failure", $"Customer id {otherAlfaId} is invalid for seller id {sellerId}", HttpStatusCode.BadRequest).CheckErrors(error);
+        await AssertItemCustomers(id, 1, []);
+
+        await _itemClient.Delete(id);
     }
 
     [Test]
-    [DependsOn(nameof(ItemAdd_Valid_Success), [typeof(TestCaseModel<ItemModel>)])]
+    [DependsOn(nameof(Invoice_BeforeTests_DBEmpty))]
     public async Task ItemSetCustomer_PriceZero_Fail()
     {
-        ItemModel item = GetItemFromTest(ItemTestDataSources.Names().First());
-        Guid customerId = CustomerTestDataSources.SavedCustomers[CustomerTestDataSources.Emails().First()].Id;
+        var (sellerId, alfaId, _) = await AddOwnSellerWithCustomers("Orell");
+        Guid id = (await _itemClient.Add(new ItemAddRequest { SellerId = sellerId, Name = "Eagle", Price = 4, Quantity = 1 })).Id;
 
-        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.SetCustomer(item.Id, customerId, new ItemCustomerRequest { Price = 0 })))!.Error!;
+        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 0 })))!.Error!;
 
         await new ErrorModel("Validation failure", "Please provide price that must be > 0", HttpStatusCode.BadRequest).CheckErrors(error);
+        await AssertItemCustomers(id, 1, []);
+
+        await _itemClient.Delete(id);
     }
 
     [Test]
@@ -974,7 +994,7 @@ public partial class Tests
         await AssertItemCustomers(id, 1, []);
         // Beta's version stays (versions are never deleted), but no other customer sees it
         await AssertVersions(await _itemClient.GetVersions(id, alfaId), id, [(1, "Shovel", 50m, null)]);
-        await AssertCustomerSees(alfaId, id, 1, "Shovel", 50);
+        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 1, "Shovel", 50);
 
         await _itemClient.Delete(id);
     }
