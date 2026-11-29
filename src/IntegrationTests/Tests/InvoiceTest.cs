@@ -1020,7 +1020,7 @@ public partial class Tests
 
         AddResponse itemAdd = await _itemClient.Add(new ItemAddRequest()
         {
-            CustomerId = customerAdd.Id,
+            SellerId = sellerAdd.Id,
             Name = "Longclaw_" + name,
             Quantity = 9999,
             Price = 10
@@ -1182,6 +1182,7 @@ public partial class Tests
     [DependsOn(nameof(CustomerGetAll_NegativePage_ReturnsFirstPage), ProceedOnFailure = true)]
     [DependsOn(nameof(ItemGetAll_Valid_Success), ProceedOnFailure = true)]
     [DependsOn(nameof(ItemGetAllForCustomer_Valid_Success), ProceedOnFailure = true)]
+    [DependsOn(nameof(ItemGetAllForSeller_Valid_Success), ProceedOnFailure = true)]
     [DependsOn(nameof(ItemGetAll_SecondPage_Success), ProceedOnFailure = true)]
     [DependsOn(nameof(ItemGetAll_PagePastTheLast_ReturnsLastPage), ProceedOnFailure = true)]
     [DependsOn(nameof(ItemGetAll_NegativePage_ReturnsFirstPage), ProceedOnFailure = true)]
@@ -1296,15 +1297,18 @@ public partial class Tests
                     bool firstItem = true;
                     foreach (var itemName in InvoiceTestDataSources.ItemNames())
                     {
+                        // Each item is for its customer only, so another customer's item gets 400
                         ItemAddRequest item = new()
                         {
-                            CustomerId = customerAdd.Id,
+                            SellerId = sellerAdd.Id,
                             Name = itemName + customerName + sellerName + userEmail,
                             Quantity = 9999,
                             Price = firstItem ? 10 : 20,
+                            CustomersOnly = true
                         };
 
                         AddResponse itemAdd = await _itemClient.Add(item);
+                        await _itemClient.SetCustomer(itemAdd.Id, customerAdd.Id, new ItemCustomerRequest());
 
                         ItemResponse itemGet = await _itemClient.Get(itemAdd.Id);
 
@@ -2245,7 +2249,7 @@ public partial class Tests
     public async Task InvoiceLinesKeepTheirOwnItemVersions_Valid_Success()
     {
         var (_, customer, first, request, firstInvoiceId) = await AddInvoiceWithOwnData("Hodor");
-        ItemResponse second = await AddOwnItem(customer.Id, "Ice_Hodor", 20);
+        ItemResponse second = await AddOwnItem(customer.SellerId,"Ice_Hodor", 20);
 
         await _itemClient.Update(new ItemUpdateRequest()
         {
@@ -2420,20 +2424,179 @@ public partial class Tests
     [DependsOn(nameof(InvoiceGetAllForSeller_PagePastTheLast_ReturnsLastPage))]
     [DependsOn(nameof(InvoiceGetAllForSeller_NegativePage_ReturnsFirstPage))]
     [DependsOn(nameof(InvoiceGetAllForUser_Valid_Success))]
-    public async Task CustomerDelete_WhenHasItemAndInvoice_Fail()
+    public async Task CustomerDelete_WhenHasInvoice_Fail()
     {
-        var (_, customer, item, _, invoiceId) = await AddInvoiceWithOwnData("Bran");
+        var (_, customer, _, _, invoiceId) = await AddInvoiceWithOwnData("Bran");
 
-        // The invoice's item can't be deleted while the invoice uses it, so both keep the customer.
-        // Postgres reports the items' foreign key (fk_invoice_customers_id, from migration 006) before the invoices'.
+        // Items belong to the seller (BIL-124), so only the invoice's foreign key refuses the delete
         ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _customerClient.Delete(customer.Id)))!.Error!;
 
-        ErrorModel expectedError = new("Validation failure", "Can not delete (please clear all dependants) or update (item not found): invoice_customers_id", HttpStatusCode.BadRequest);
+        ErrorModel expectedError = new("Validation failure", "Can not delete (please clear all dependants) or update (item not found): invoices_customer_id", HttpStatusCode.BadRequest);
         await expectedError.CheckErrors(error);
 
         InvoiceResponse getResponse = await GetInvoice(invoiceId);
         await Assert.That(getResponse.CustomerId).IsEqualTo(customer.Id);
-        await Assert.That((await _itemClient.Get(item.Id)).CustomerId).IsEqualTo(customer.Id);
+
+        await _invoiceClient.Delete(invoiceId);
+    }
+
+    // BIL-124: an item of a seller of its own, with customers Alfa and Beta; Alfa has its own price 45 (v2)
+    private static async Task<(Guid userId, Guid sellerId, Guid alfaId, Guid betaId, Guid itemId)> AddItemWithAlfasPrice(string name)
+    {
+        var (sellerId, alfaId, betaId) = await AddOwnSellerWithCustomers(name);
+        Guid userId = (await _sellerClient.Get(sellerId)).UserId;
+        Guid itemId = (await _itemClient.Add(new ItemAddRequest { SellerId = sellerId, Name = "Hosting_" + name, Price = 50, Quantity = 9999 })).Id;
+        await _itemClient.SetCustomer(itemId, alfaId, new ItemCustomerRequest { Price = 45 });
+
+        return (userId, sellerId, alfaId, betaId, itemId);
+    }
+
+    private static InvoiceAddRequest NewCustomerInvoice(Guid userId, Guid sellerId, Guid customerId, List<(Guid itemId, int? version)> lines) => new()
+    {
+        UserId = userId,
+        SellerId = sellerId,
+        CustomerId = customerId,
+        Items = lines.Select(l => new InvoiceItemRequest { Id = l.itemId, Quantity = 2, Version = l.version }).ToList(),
+        Comments = "The customer's price",
+        DueDate = DateOnly.FromDateTime(DateTime.Now.AddDays(6)),
+        CreatedDate = DateOnly.FromDateTime(DateTime.Now)
+    };
+
+    private static async Task AssertSingleLine(InvoiceResponse invoice, Guid itemId, int version, decimal price)
+    {
+        await Assert.That(invoice.Items!).Count().IsEqualTo(1);
+        await Assert.That(invoice.Items![0].Id).IsEqualTo(itemId);
+        await Assert.That(invoice.Items![0].Version).IsEqualTo(version);
+        await Assert.That(invoice.Items![0].Price).IsEquivalentTo(price);
+        await Assert.That(invoice.Items![0].Quantity).IsEquivalentTo(2m);
+        await Assert.That(invoice.TotalPrice).IsEquivalentTo(price * 2);
+    }
+
+    [Test]
+    [DependsOn(nameof(InvoiceGetAll_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForCustomer_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagesOfOne_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagePastTheLast_ReturnsLastPage))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_NegativePage_ReturnsFirstPage))]
+    [DependsOn(nameof(InvoiceGetAllForUser_Valid_Success))]
+    public async Task InvoiceAdd_CustomerPrice_Success()
+    {
+        var (userId, sellerId, alfaId, betaId, itemId) = await AddItemWithAlfasPrice("Samwell");
+
+        // Without a version, Alfa's line gets Alfa's own price and Beta's the default
+        Guid alfaInvoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, alfaId, [(itemId, null)]))).Id;
+        Guid betaInvoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, betaId, [(itemId, null)]))).Id;
+
+        await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, 2, 45m);
+        await AssertSingleLine(await GetInvoice(betaInvoiceId), itemId, 1, 50m);
+
+        // After Alfa's new price 40 (v3), Alfa's invoice can still name Alfa's older own version
+        await _itemClient.SetCustomer(itemId, alfaId, new ItemCustomerRequest { Price = 40 });
+        Guid alfaOldPriceInvoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, alfaId, [(itemId, 2)]))).Id;
+
+        await AssertSingleLine(await GetInvoice(alfaOldPriceInvoiceId), itemId, 2, 45m);
+        // The saved invoices keep their versions
+        await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, 2, 45m);
+
+        await _invoiceClient.Delete(alfaOldPriceInvoiceId);
+        await _invoiceClient.Delete(betaInvoiceId);
+        await _invoiceClient.Delete(alfaInvoiceId);
+    }
+
+    [Test]
+    [DependsOn(nameof(InvoiceGetAll_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForCustomer_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagesOfOne_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagePastTheLast_ReturnsLastPage))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_NegativePage_ReturnsFirstPage))]
+    [DependsOn(nameof(InvoiceGetAllForUser_Valid_Success))]
+    public async Task InvoiceAdd_OtherCustomersVersion_Fail()
+    {
+        var (userId, sellerId, _, betaId, itemId) = await AddItemWithAlfasPrice("Edd");
+
+        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, betaId, [(itemId, 2)]))))!.Error!;
+
+        await new ErrorModel("Validation failure", $"Items id {itemId} is invalid for customer id {betaId}", HttpStatusCode.BadRequest).CheckErrors(error);
+        await Assert.That((await _invoiceClient.Get(new InvoiceGetRequest { CustomerId = betaId })).Invoices).IsEmpty();
+    }
+
+    [Test]
+    [DependsOn(nameof(InvoiceGetAll_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForCustomer_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagesOfOne_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagePastTheLast_ReturnsLastPage))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_NegativePage_ReturnsFirstPage))]
+    [DependsOn(nameof(InvoiceGetAllForUser_Valid_Success))]
+    public async Task InvoiceUpdate_OtherCustomersVersion_Fail()
+    {
+        var (userId, sellerId, _, betaId, itemId) = await AddItemWithAlfasPrice("Qhorin");
+        Guid invoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, betaId, [(itemId, null)]))).Id;
+
+        InvoiceUpdateRequest updateRequest = UpdateRequestFromInvoice(await GetInvoice(invoiceId));
+        updateRequest.Items[0].Version = 2;
+
+        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Update(updateRequest)))!.Error!;
+
+        await new ErrorModel("Validation failure", $"Items id {itemId} is invalid for customer id {betaId}", HttpStatusCode.BadRequest).CheckErrors(error);
+        await AssertSingleLine(await GetInvoice(invoiceId), itemId, 1, 50m);
+
+        await _invoiceClient.Delete(invoiceId);
+    }
+
+    [Test]
+    [DependsOn(nameof(InvoiceGetAll_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForCustomer_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagesOfOne_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagePastTheLast_ReturnsLastPage))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_NegativePage_ReturnsFirstPage))]
+    [DependsOn(nameof(InvoiceGetAllForUser_Valid_Success))]
+    public async Task InvoiceAdd_CustomersOnlyUnlisted_Fail()
+    {
+        var (sellerId, alfaId, betaId) = await AddOwnSellerWithCustomers("Benjen");
+        Guid userId = (await _sellerClient.Get(sellerId)).UserId;
+        Guid itemId = (await _itemClient.Add(new ItemAddRequest { SellerId = sellerId, Name = "Horn", Price = 9, Quantity = 9999, CustomersOnly = true })).Id;
+        await _itemClient.SetCustomer(itemId, alfaId, new ItemCustomerRequest());
+
+        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, betaId, [(itemId, null)]))))!.Error!;
+
+        await new ErrorModel("Validation failure", $"Items id {itemId} is invalid for customer id {betaId}", HttpStatusCode.BadRequest).CheckErrors(error);
+        await Assert.That((await _invoiceClient.Get(new InvoiceGetRequest { CustomerId = betaId })).Invoices).IsEmpty();
+
+        // The listed customer can use it
+        Guid alfaInvoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, alfaId, [(itemId, null)]))).Id;
+        await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, 1, 9m);
+
+        await _invoiceClient.Delete(alfaInvoiceId);
+    }
+
+    [Test]
+    [DependsOn(nameof(InvoiceGetAll_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForCustomer_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagesOfOne_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagePastTheLast_ReturnsLastPage))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_NegativePage_ReturnsFirstPage))]
+    [DependsOn(nameof(InvoiceGetAllForUser_Valid_Success))]
+    public async Task InvoiceUpdate_CustomersOnlyUnlisted_Fail()
+    {
+        var (sellerId, alfaId, betaId) = await AddOwnSellerWithCustomers("Ygritte");
+        Guid userId = (await _sellerClient.Get(sellerId)).UserId;
+        Guid openItemId = (await _itemClient.Add(new ItemAddRequest { SellerId = sellerId, Name = "Bow", Price = 6, Quantity = 9999 })).Id;
+        Guid closedItemId = (await _itemClient.Add(new ItemAddRequest { SellerId = sellerId, Name = "Cave", Price = 9, Quantity = 9999, CustomersOnly = true })).Id;
+        await _itemClient.SetCustomer(closedItemId, alfaId, new ItemCustomerRequest());
+        Guid invoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, betaId, [(openItemId, null)]))).Id;
+
+        InvoiceUpdateRequest updateRequest = UpdateRequestFromInvoice(await GetInvoice(invoiceId));
+        updateRequest.Items.Add(new InvoiceItemRequest { Id = closedItemId, Quantity = 1, Version = 1 });
+
+        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Update(updateRequest)))!.Error!;
+
+        await new ErrorModel("Validation failure", $"Items id {closedItemId} is invalid for customer id {betaId}", HttpStatusCode.BadRequest).CheckErrors(error);
+        await AssertSingleLine(await GetInvoice(invoiceId), openItemId, 1, 6m);
 
         await _invoiceClient.Delete(invoiceId);
     }
@@ -2451,8 +2614,8 @@ public partial class Tests
     public async Task InvoiceUpdateLines_OrderKept_Success()
     {
         var (_, customer, first, request, invoiceId) = await AddInvoiceWithOwnData("Rickon");
-        ItemResponse second = await AddOwnItem(customer.Id, "Ice_Rickon", 20);
-        ItemResponse third = await AddOwnItem(customer.Id, "Oathkeeper_Rickon", 30);
+        ItemResponse second = await AddOwnItem(customer.SellerId,"Ice_Rickon", 20);
+        ItemResponse third = await AddOwnItem(customer.SellerId,"Oathkeeper_Rickon", 30);
 
         InvoiceResponse getResponse = await GetInvoice(invoiceId);
         await AssertOwnInvoice(getResponse, invoiceId, request, customer);
@@ -2494,8 +2657,8 @@ public partial class Tests
     public async Task InvoiceGetAllForCustomer_EachInvoiceItsOwnLines_Success()
     {
         var (_, customer, first, request, firstInvoiceId) = await AddInvoiceWithOwnData("Robb");
-        ItemResponse second = await AddOwnItem(customer.Id, "Ice_Robb", 20);
-        ItemResponse third = await AddOwnItem(customer.Id, "Oathkeeper_Robb", 30);
+        ItemResponse second = await AddOwnItem(customer.SellerId,"Ice_Robb", 20);
+        ItemResponse third = await AddOwnItem(customer.SellerId,"Oathkeeper_Robb", 30);
 
         // Without versions: each invoice item takes its item's latest, version 1
         AddResponse secondInvoice = await _invoiceClient.Add(new InvoiceAddRequest()
@@ -2527,11 +2690,11 @@ public partial class Tests
         await _invoiceClient.Delete(firstInvoiceId);
     }
 
-    private static async Task<ItemResponse> AddOwnItem(Guid customerId, string name, decimal price)
+    private static async Task<ItemResponse> AddOwnItem(Guid sellerId, string name, decimal price)
     {
         AddResponse itemAdd = await _itemClient.Add(new ItemAddRequest()
         {
-            CustomerId = customerId,
+            SellerId = sellerId,
             Name = name,
             Quantity = 9999,
             Price = price
@@ -2677,9 +2840,9 @@ public partial class Tests
                 Phone = "+100000003"
             });
             customerIds.Add(otherCustomer.Id);
-            AddResponse item = await _itemClient.Add(new ItemAddRequest { CustomerId = customer.Id, Name = "Chain link", Quantity = 9999, Price = 5 });
+            AddResponse item = await _itemClient.Add(new ItemAddRequest { SellerId = seller.Id, Name = "Chain link", Quantity = 9999, Price = 5 });
             itemIds.Add(item.Id);
-            AddResponse otherItem = await _itemClient.Add(new ItemAddRequest { CustomerId = otherCustomer.Id, Name = "Candle", Quantity = 9999, Price = 2 });
+            AddResponse otherItem = await _itemClient.Add(new ItemAddRequest { SellerId = seller.Id, Name = "Candle", Quantity = 9999, Price = 2 });
             itemIds.Add(otherItem.Id);
 
             async Task<InvoiceResponse> AddInvoice(bool forOtherCustomer = false)
