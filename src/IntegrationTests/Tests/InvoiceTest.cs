@@ -2493,6 +2493,7 @@ public partial class Tests
         // Alfa back to the default price, then unlisted: Alfa's saved invoices still don't change
         await _itemClient.SetCustomer(itemId, alfaId, new ItemCustomerRequest());
         await _itemClient.RemoveCustomer(itemId, alfaId);
+        await AssertItemCustomers(itemId, 1, []);
 
         await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, itemName, 45m, 2, null, 2);
         await AssertSingleLine(await GetInvoice(alfaOldPriceInvoiceId), itemId, itemName, 45m, 2, null, 2);
