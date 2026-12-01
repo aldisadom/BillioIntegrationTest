@@ -645,8 +645,6 @@ public partial class Tests
             await Assert.That(versions.Versions[i].Version).IsEqualTo(i + 1);
             await Assert.That(versions.Versions[i].Name).IsEqualTo(expected[i].Name);
             await Assert.That(versions.Versions[i].Price).IsEquivalentTo(expected[i].Price);
-            // A default version: no customer's own price
-            await Assert.That(versions.Versions[i].CustomerId).IsNull();
             await Assert.That(versions.Versions[i].ChangedDate.ToUniversalTime()).IsGreaterThanOrEqualTo(before)
                 .And.IsLessThanOrEqualTo(after);
             if (i > 0)
@@ -814,7 +812,7 @@ public partial class Tests
         await Assert.That(list.Items[0].Customers).IsEmpty();
     }
 
-    private static async Task AssertVersions(ItemVersionListResponse versions, Guid itemId, (int Version, string Name, decimal Price, Guid? CustomerId)[] expected)
+    private static async Task AssertVersions(ItemVersionListResponse versions, Guid itemId, (int Version, string Name, decimal Price)[] expected)
     {
         await Assert.That(versions.ItemId).IsEqualTo(itemId);
         await Assert.That(versions.Versions).Count().IsEqualTo(expected.Length);
@@ -823,11 +821,11 @@ public partial class Tests
             await Assert.That(versions.Versions[i].Version).IsEqualTo(expected[i].Version);
             await Assert.That(versions.Versions[i].Name).IsEqualTo(expected[i].Name);
             await Assert.That(versions.Versions[i].Price).IsEquivalentTo(expected[i].Price);
-            await Assert.That(versions.Versions[i].CustomerId).IsEqualTo(expected[i].CustomerId);
         }
     }
 
-    // The plan's "How it works" steps: an item of one seller with customers Alfa and Beta
+    // The plan's "How it works" steps: an item of one seller with customers Alfa and Beta, no invoices.
+    // Version numbers come from the item; a customer's price sits on the version it was set at.
     [Test]
     [DependsOn(nameof(Invoice_BeforeTests_DBEmpty))]
     public async Task ItemCustomerPrice_Success()
@@ -839,47 +837,57 @@ public partial class Tests
         await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 1, "Web hosting", 50);
         await AssertListed(new() { CustomerId = betaId }, sellerId, false, id, 1, "Web hosting", 50);
 
-        // Alfa's own price; setting the same price again adds no version
-        await _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 45 });
+        // Alfa's own price, on the same version; a second price there is refused
         await _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 45 });
         await AssertItemCustomers(id, 1, [(alfaId, 45m)]);
-        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 2, "Web hosting", 45);
+        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 1, "Web hosting", 45);
         await AssertListed(new() { CustomerId = betaId }, sellerId, false, id, 1, "Web hosting", 50);
-        // The seller's own list shows the default version, not Alfa's
         await AssertListed(new() { SellerId = sellerId }, sellerId, false, id, 1, "Web hosting", 50);
 
-        // A new default price leaves Alfa's price as it is
+        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 45 })))!.Error!;
+        await new ErrorModel("Validation failure", $"Customer id {alfaId} already has a price for item {id} version 1", HttpStatusCode.BadRequest).CheckErrors(error);
+
+        // A new default price carries no customer price: Alfa is on the default there
         await _itemClient.Update(new ItemUpdateRequest { Id = id, Name = "Web hosting", Price = 55, Quantity = 1 });
-        await AssertItemCustomers(id, 3, [(alfaId, 45m)]);
-        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 2, "Web hosting", 45);
-        await AssertListed(new() { CustomerId = betaId }, sellerId, false, id, 3, "Web hosting", 55);
+        await AssertItemCustomers(id, 2, [(alfaId, 55m)]);
+        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 2, "Web hosting", 55);
+        await AssertListed(new() { CustomerId = betaId }, sellerId, false, id, 2, "Web hosting", 55);
 
-        // A rename adds the default (v4) and Alfa's price under the new name (v5)
+        // A rename too
         await _itemClient.Update(new ItemUpdateRequest { Id = id, Name = "Hosting", Price = 55, Quantity = 1 });
-        await AssertItemCustomers(id, 4, [(alfaId, 45m)]);
-        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 5, "Hosting", 45);
-        await AssertListed(new() { CustomerId = betaId }, sellerId, false, id, 4, "Hosting", 55);
+        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 3, "Hosting", 55);
+        await AssertListed(new() { CustomerId = betaId }, sellerId, false, id, 3, "Hosting", 55);
 
-        // Alfa back to the default price: still listed, at the default
+        // An override equal to the default price is refused, so a price that differs is an override
+        error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 55 })))!.Error!;
+        await new ErrorModel("Validation failure", $"Customer id {alfaId} price must differ from item {id} price", HttpStatusCode.BadRequest).CheckErrors(error);
+
+        // Alfa's own price at v3, set once
+        await _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 90 });
+        await AssertItemCustomers(id, 3, [(alfaId, 90m)]);
+        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 3, "Hosting", 90);
+        await AssertListed(new() { CustomerId = betaId }, sellerId, false, id, 3, "Hosting", 55);
+
+        error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 80 })))!.Error!;
+        await new ErrorModel("Validation failure", $"Customer id {alfaId} already has a price for item {id} version 3", HttpStatusCode.BadRequest).CheckErrors(error);
+
+        (int Version, string Name, decimal Price)[] itemOwn = [(1, "Web hosting", 50m), (2, "Web hosting", 55m), (3, "Hosting", 55m)];
+        await AssertVersions(await _itemClient.GetVersions(id), id, itemOwn);
+        // Beta never sees Alfa's prices
+        await AssertVersions(await _itemClient.GetVersions(id, betaId), id, itemOwn);
+        await AssertVersions(await _itemClient.GetVersions(id, alfaId), id, [(1, "Web hosting", 45m), (2, "Web hosting", 55m), (3, "Hosting", 90m)]);
+
+        // Back to the default: no invoice uses v3, so Alfa's price there goes; v1 keeps 45
         await _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest());
-        await AssertItemCustomers(id, 4, [(alfaId, 55m)]);
-        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 4, "Hosting", 55);
+        await AssertItemCustomers(id, 3, [(alfaId, 55m)]);
+        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 3, "Hosting", 55);
+        await AssertVersions(await _itemClient.GetVersions(id, alfaId), id, [(1, "Web hosting", 45m), (2, "Web hosting", 55m), (3, "Hosting", 55m)]);
 
-        (int Version, string Name, decimal Price, Guid? CustomerId)[] all =
-        [
-            (1, "Web hosting", 50m, null),
-            (2, "Web hosting", 45m, alfaId),
-            (3, "Web hosting", 55m, null),
-            (4, "Hosting", 55m, null),
-            (5, "Hosting", 45m, alfaId)
-        ];
-        await AssertVersions(await _itemClient.GetVersions(id), id, all);
-        await AssertVersions(await _itemClient.GetVersions(id, alfaId), id, all);
-        // Beta never sees Alfa's price
-        await AssertVersions(await _itemClient.GetVersions(id, betaId), id, [all[0], all[2], all[3]]);
-
+        // A new price, then unlisting: the price at v3 goes with the listing
+        await _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 70 });
         await _itemClient.RemoveCustomer(id, alfaId);
-        await AssertItemCustomers(id, 4, []);
+        await AssertItemCustomers(id, 3, []);
+        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 3, "Hosting", 55);
 
         await _itemClient.Delete(id);
     }
@@ -992,8 +1000,8 @@ public partial class Tests
         await _customerClient.Delete(betaId);
 
         await AssertItemCustomers(id, 1, []);
-        // Beta's version stays (versions are never deleted), but no other customer sees it
-        await AssertVersions(await _itemClient.GetVersions(id, alfaId), id, [(1, "Shovel", 50m, null)]);
+        // Beta's price went with Beta; no other customer ever saw it
+        await AssertVersions(await _itemClient.GetVersions(id, alfaId), id, [(1, "Shovel", 50m)]);
         await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 1, "Shovel", 50);
 
         await _itemClient.Delete(id);
