@@ -2608,6 +2608,101 @@ public partial class Tests
         await _invoiceClient.Delete(invoiceId);
     }
 
+    // An item of another seller gets 400 even when it isn't customers-only: of another user's seller,
+    // and of the same user's other seller
+    [Test]
+    [DependsOn(nameof(InvoiceGetAll_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForCustomer_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagesOfOne_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagePastTheLast_ReturnsLastPage))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_NegativePage_ReturnsFirstPage))]
+    [DependsOn(nameof(InvoiceGetAllForUser_Valid_Success))]
+    public async Task Invoice_ItemOfAnotherSeller_Fail()
+    {
+        var (sellerId, alfaId, _) = await AddOwnSellerWithCustomers("Mance");
+        var (otherUsersSellerId, _, _) = await AddOwnSellerWithCustomers("Tormund");
+        Guid userId = (await _sellerClient.Get(sellerId)).UserId;
+        Guid sameUsersSellerId = await AddOwnSeller("Mance_Second", userId);
+        Guid ownItemId = (await _itemClient.Add(new ItemAddRequest { SellerId = sellerId, Name = "Horn", Price = 7, Quantity = 9999 })).Id;
+        Guid otherItemId = (await _itemClient.Add(new ItemAddRequest { SellerId = otherUsersSellerId, Name = "Mammoth", Price = 900, Quantity = 9999 })).Id;
+        Guid sameUsersItemId = (await _itemClient.Add(new ItemAddRequest { SellerId = sameUsersSellerId, Name = "Raven", Price = 3, Quantity = 9999 })).Id;
+        string expectedMessage = $"Items id {otherItemId} is invalid for customer id {alfaId}";
+
+        // The same user's other seller's item
+        ErrorModel sameUserError = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, alfaId, [(sameUsersItemId, null)]))))!.Error!;
+        await new ErrorModel("Validation failure", $"Items id {sameUsersItemId} is invalid for customer id {alfaId}", HttpStatusCode.BadRequest).CheckErrors(sameUserError);
+
+        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, alfaId, [(otherItemId, null)]))))!.Error!;
+
+        await new ErrorModel("Validation failure", expectedMessage, HttpStatusCode.BadRequest).CheckErrors(error);
+        await Assert.That((await _invoiceClient.Get(new InvoiceGetRequest { CustomerId = alfaId })).Invoices).IsEmpty();
+
+        Guid invoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, alfaId, [(ownItemId, null)]))).Id;
+        InvoiceUpdateRequest updateRequest = UpdateRequestFromInvoice(await GetInvoice(invoiceId));
+        updateRequest.Items.Add(new InvoiceItemRequest { Id = otherItemId, Quantity = 1, Version = 1 });
+
+        error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Update(updateRequest)))!.Error!;
+
+        await new ErrorModel("Validation failure", expectedMessage, HttpStatusCode.BadRequest).CheckErrors(error);
+        await AssertSingleLine(await GetInvoice(invoiceId), ownItemId, "Horn", 7m, 2, null, 1);
+
+        await _invoiceClient.Delete(invoiceId);
+    }
+
+    // Turning "customers only" on lists the customers whose invoices use the item, so those invoices
+    // stay editable, each with the item's price as its override (so no invoice changes)
+    [Test]
+    [DependsOn(nameof(InvoiceGetAll_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForCustomer_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagesOfOne_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagePastTheLast_ReturnsLastPage))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_NegativePage_ReturnsFirstPage))]
+    [DependsOn(nameof(InvoiceGetAllForUser_Valid_Success))]
+    public async Task ItemCustomersOnly_ListsInvoiceCustomers_Success()
+    {
+        var (sellerId, alfaId, betaId) = await AddOwnSellerWithCustomers("Gilly");
+        Guid userId = (await _sellerClient.Get(sellerId)).UserId;
+        // Stored as 20.00; the update below sends 20, the same price, so no new version
+        Guid itemId = (await _itemClient.Add(new ItemAddRequest { SellerId = sellerId, Name = "Cloak", Price = 20.00m, Quantity = 9999 })).Id;
+        Guid invoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, alfaId, [(itemId, null)]))).Id;
+        string priceShown = (await GetInvoice(invoiceId)).Items![0].Price.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        await _itemClient.Update(new ItemUpdateRequest { Id = itemId, Name = "Cloak", Price = 20m, Quantity = 9999, CustomersOnly = true });
+
+        // The override is the stored price, so the invoice (and its PDF) shows exactly what it did
+        await Assert.That((await GetInvoice(invoiceId)).Items![0].Price.ToString(System.Globalization.CultureInfo.InvariantCulture)).IsEqualTo(priceShown);
+        await AssertItemCustomers(itemId, 1, [(alfaId, 20m)]);
+        await AssertCustomerPrices(itemId, alfaId, [(1, 20m)]);
+        await Assert.That((await _itemClient.Get(new ItemGetRequest { CustomerId = betaId })).Items).IsEmpty();
+
+        // Alfa's invoice can still be saved as it is, at the same price
+        await _invoiceClient.Update(UpdateRequestFromInvoice(await GetInvoice(invoiceId)));
+        await AssertSingleLine(await GetInvoice(invoiceId), itemId, "Cloak", 20m, 2, null, 1);
+
+        // The invoice uses Alfa's price: Alfa can be removed only once it doesn't
+        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.RemoveCustomer(itemId, alfaId)))!.Error!;
+        await new ErrorModel("Validation failure", $"Customer id {alfaId} invoices use item {itemId} version 1", HttpStatusCode.BadRequest).CheckErrors(error);
+
+        await _invoiceClient.Delete(invoiceId);
+        await _itemClient.RemoveCustomer(itemId, alfaId);
+        await AssertItemCustomers(itemId, 1, []);
+
+        // Turned on together with a new price: the override goes on the new version at that price,
+        // and Alfa's invoice on the old version keeps its price
+        Guid bootsId = (await _itemClient.Add(new ItemAddRequest { SellerId = sellerId, Name = "Boots", Price = 30, Quantity = 9999 })).Id;
+        Guid bootsInvoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, alfaId, [(bootsId, null)]))).Id;
+
+        await _itemClient.Update(new ItemUpdateRequest { Id = bootsId, Name = "Boots", Price = 35, Quantity = 9999, CustomersOnly = true });
+
+        await AssertItemCustomers(bootsId, 2, [(alfaId, 35m)]);
+        await AssertCustomerPrices(bootsId, alfaId, [(2, 35m)]);
+        await AssertSingleLine(await GetInvoice(bootsInvoiceId), bootsId, "Boots", 30m, 2, null, 1);
+
+        await _invoiceClient.Delete(bootsInvoiceId);
+    }
+
     [Test]
     [DependsOn(nameof(InvoiceGetAll_Valid_Success))]
     [DependsOn(nameof(InvoiceGetAllForCustomer_Valid_Success))]

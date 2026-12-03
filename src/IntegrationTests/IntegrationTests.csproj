@@ -6,10 +6,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <WarningsAsErrors>TUnit0046</WarningsAsErrors>
+    <!-- A .local-contracts file in the repo root (git-ignored) builds against the ../BillerContracts
+         checkout instead of the package (README, "Local BillerContracts") -->
+    <BillerLocalContracts Condition="'$(BillerLocalContracts)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\.local-contracts')">true</BillerLocalContracts>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="BillerContracts.Clients" Version="7.0.0-preview.21" />
+    <PackageReference Include="BillerContracts.Clients" Version="7.0.0" Condition="'$(BillerLocalContracts)' != 'true'" />
+    <ProjectReference Include="..\..\..\BillerContracts\Clients\Clients.csproj" Condition="'$(BillerLocalContracts)' == 'true'" />
     <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.14" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.14" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />

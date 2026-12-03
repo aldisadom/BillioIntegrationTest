@@ -725,22 +725,22 @@ public partial class Tests
         await testCase.CheckErrors(error);
     }
 
-    // A user and seller that no other test reads (BIL-124 tests). Tests that use it add users,
-    // sellers and items, so they wait for Invoice_BeforeTests_DBEmpty, which waits for every test
-    // that counts them.
-    private static async Task<Guid> AddOwnSeller(string name)
+    // A user and seller that no other test reads (BIL-124 tests), or another seller of the given
+    // user. Tests that use it add users, sellers and items, so they wait for
+    // Invoice_BeforeTests_DBEmpty, which waits for every test that counts them.
+    private static async Task<Guid> AddOwnSeller(string name, Guid? userId = null)
     {
-        AddResponse userAdd = await _userClient.Add(new UserAddRequest()
+        userId ??= (await _userClient.Add(new UserAddRequest()
         {
             Email = "user_" + name + "@nightswatch.com",
             Name = "Name_" + name,
             LastName = "LastName_" + name,
             Password = "StrongPassword"
-        });
+        })).Id;
 
         AddResponse sellerAdd = await _sellerClient.Add(new SellerAddRequest()
         {
-            UserId = userAdd.Id,
+            UserId = userId.Value,
             Email = "seller_" + name + "@nightswatch.com",
             CompanyName = "Sel_" + name,
             CompanyNumber = "Sel-12122",
@@ -812,6 +812,19 @@ public partial class Tests
         await Assert.That(list.Items[0].Customers).IsEmpty();
     }
 
+    // GET /items/{id}: one listed customer's overrides, with their versions, oldest first
+    private static async Task AssertCustomerPrices(Guid id, Guid customerId, (int Version, decimal Price)[] expected)
+    {
+        ItemCustomerResponse customer = (await _itemClient.Get(id)).Customers.Single(c => c.CustomerId == customerId);
+
+        await Assert.That(customer.Prices).Count().IsEqualTo(expected.Length);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            await Assert.That(customer.Prices[i].Version).IsEqualTo(expected[i].Version);
+            await Assert.That(customer.Prices[i].Price).IsEquivalentTo(expected[i].Price);
+        }
+    }
+
     private static async Task AssertVersions(ItemVersionListResponse versions, Guid itemId, (int Version, string Name, decimal Price)[] expected)
     {
         await Assert.That(versions.ItemId).IsEqualTo(itemId);
@@ -858,13 +871,10 @@ public partial class Tests
         await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 3, "Hosting", 55);
         await AssertListed(new() { CustomerId = betaId }, sellerId, false, id, 3, "Hosting", 55);
 
-        // An override equal to the default price is refused, so a price that differs is an override
-        error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 55 })))!.Error!;
-        await new ErrorModel("Validation failure", $"Customer id {alfaId} price must differ from item {id} price", HttpStatusCode.BadRequest).CheckErrors(error);
-
-        // Alfa's own price at v3, set once
+        // Alfa's own price at v3, set once; the item lists Alfa's overrides with their versions
         await _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 90 });
         await AssertItemCustomers(id, 3, [(alfaId, 90m)]);
+        await AssertCustomerPrices(id, alfaId, [(1, 45m), (3, 90m)]);
         await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 3, "Hosting", 90);
         await AssertListed(new() { CustomerId = betaId }, sellerId, false, id, 3, "Hosting", 55);
 
@@ -880,14 +890,23 @@ public partial class Tests
         // Back to the default: no invoice uses v3, so Alfa's price there goes; v1 keeps 45
         await _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest());
         await AssertItemCustomers(id, 3, [(alfaId, 55m)]);
+        await AssertCustomerPrices(id, alfaId, [(1, 45m)]);
         await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 3, "Hosting", 55);
         await AssertVersions(await _itemClient.GetVersions(id, alfaId), id, [(1, "Web hosting", 45m), (2, "Web hosting", 55m), (3, "Hosting", 55m)]);
 
-        // A new price, then unlisting: the price at v3 goes with the listing
+        // An override equal to the default price is an override too
+        await _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 55 });
+        await AssertCustomerPrices(id, alfaId, [(1, 45m), (3, 55m)]);
+        await _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest());
+        await AssertCustomerPrices(id, alfaId, [(1, 45m)]);
+
+        // Unlisting: the price at v3 (70, unlike the default) goes with the listing
         await _itemClient.SetCustomer(id, alfaId, new ItemCustomerRequest { Price = 70 });
+        await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 3, "Hosting", 70);
         await _itemClient.RemoveCustomer(id, alfaId);
         await AssertItemCustomers(id, 3, []);
         await AssertListed(new() { CustomerId = alfaId }, sellerId, false, id, 3, "Hosting", 55);
+        await AssertVersions(await _itemClient.GetVersions(id, alfaId), id, [(1, "Web hosting", 45m), (2, "Web hosting", 55m), (3, "Hosting", 55m)]);
 
         await _itemClient.Delete(id);
     }
@@ -985,7 +1004,7 @@ public partial class Tests
         await _sellerClient.Delete(sellerId);
 
         error = (await Assert.ThrowsAsync<ClientAPIException>(() => _sellerClient.Get(sellerId)))!.Error!;
-        await Assert.That(error.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await new ErrorModel("Entity not found", $"Invoice seller:{sellerId} not found", HttpStatusCode.NotFound).CheckErrors(error);
     }
 
     // A customer without invoices can be deleted while it is listed on an item with its own price
