@@ -2529,11 +2529,10 @@ public partial class Tests
         await AssertSingleLine(await GetInvoice(secondInvoiceId), itemId, "Lantern", 45m, 2, null, 2);
 
         // Now an invoice uses Alfa's price at v2: back to the default and unlisting are both refused
-        string usedMessage = $"Customer id {alfaId} invoices use item {itemId} version 2";
         error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.SetCustomer(itemId, alfaId, new ItemCustomerRequest())))!.Error!;
-        await new ErrorModel("Validation failure", usedMessage, HttpStatusCode.BadRequest).CheckErrors(error);
+        await new ErrorModel("Validation failure", $"Customer id {alfaId} invoices use item {itemId} version 2", HttpStatusCode.BadRequest).CheckErrors(error);
         error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.RemoveCustomer(itemId, alfaId)))!.Error!;
-        await new ErrorModel("Validation failure", usedMessage, HttpStatusCode.BadRequest).CheckErrors(error);
+        await new ErrorModel("Validation failure", $"Customer id {alfaId} invoices use item {itemId}", HttpStatusCode.BadRequest).CheckErrors(error);
 
         await AssertItemCustomers(itemId, 2, [(alfaId, 45m)]);
         await AssertSingleLine(await GetInvoice(secondInvoiceId), itemId, "Lantern", 45m, 2, null, 2);
@@ -2567,17 +2566,23 @@ public partial class Tests
         Guid alfaInvoiceId = (await _invoiceClient.Add(NewCustomerInvoice(userId, sellerId, alfaId, [(itemId, null)]))).Id;
         await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, "Horn", 9m, 2, null, 1);
 
-        // Unlisted later, Alfa's saved invoice reads as before, but saving it unchanged gets 400 until
-        // Alfa is listed again or the line is removed (plan BIL-124, "Out of scope")
-        await _itemClient.RemoveCustomer(itemId, alfaId);
-        InvoiceUpdateRequest updateRequest = UpdateRequestFromInvoice(await GetInvoice(alfaInvoiceId));
+        // Alfa has an invoice with the item (at the default price), so Alfa stays listed and the
+        // invoice stays editable
+        error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.RemoveCustomer(itemId, alfaId)))!.Error!;
+        await new ErrorModel("Validation failure", $"Customer id {alfaId} invoices use item {itemId}", HttpStatusCode.BadRequest).CheckErrors(error);
+        await AssertItemCustomers(itemId, 1, [(alfaId, 9m)]);
 
-        error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Update(updateRequest)))!.Error!;
-
-        await new ErrorModel("Validation failure", $"Items id {itemId} is invalid for customer id {alfaId}", HttpStatusCode.BadRequest).CheckErrors(error);
+        await _invoiceClient.Update(UpdateRequestFromInvoice(await GetInvoice(alfaInvoiceId)));
         await AssertSingleLine(await GetInvoice(alfaInvoiceId), itemId, "Horn", 9m, 2, null, 1);
 
+        // Also once the item has a newer version, the invoice on the older one keeps Alfa listed
+        await _itemClient.Update(new ItemUpdateRequest { Id = itemId, Name = "Horn", Price = 11, Quantity = 9999, CustomersOnly = true });
+        error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.RemoveCustomer(itemId, alfaId)))!.Error!;
+        await new ErrorModel("Validation failure", $"Customer id {alfaId} invoices use item {itemId}", HttpStatusCode.BadRequest).CheckErrors(error);
+
         await _invoiceClient.Delete(alfaInvoiceId);
+        await _itemClient.RemoveCustomer(itemId, alfaId);
+        await AssertItemCustomers(itemId, 2, []);
     }
 
     [Test]
@@ -2681,9 +2686,9 @@ public partial class Tests
         await _invoiceClient.Update(UpdateRequestFromInvoice(await GetInvoice(invoiceId)));
         await AssertSingleLine(await GetInvoice(invoiceId), itemId, "Cloak", 20m, 2, null, 1);
 
-        // The invoice uses Alfa's price: Alfa can be removed only once it doesn't
+        // Alfa has an invoice with the item: Alfa can be removed only once it doesn't
         ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _itemClient.RemoveCustomer(itemId, alfaId)))!.Error!;
-        await new ErrorModel("Validation failure", $"Customer id {alfaId} invoices use item {itemId} version 1", HttpStatusCode.BadRequest).CheckErrors(error);
+        await new ErrorModel("Validation failure", $"Customer id {alfaId} invoices use item {itemId}", HttpStatusCode.BadRequest).CheckErrors(error);
 
         await _invoiceClient.Delete(invoiceId);
         await _itemClient.RemoveCustomer(itemId, alfaId);
