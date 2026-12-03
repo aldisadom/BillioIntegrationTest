@@ -48,6 +48,12 @@ Against an API you started yourself:
 dotnet test BillioIntegrationTest.sln
 ```
 
+To test clients that aren't published yet, keep the `BillerContracts` checkout next to this one
+(`../BillerContracts`) and create an empty `.local-contracts` file in this repo's root (it is
+git-ignored): the tests then build against `../BillerContracts/Clients` instead of the NuGet
+package. Delete it to go back to the package; CI always uses the package. A `.local-contracts` file
+in Biller's root does the same for the API on the test stack (Biller README, "Local BillerContracts").
+
 ## Configuration
 
 `src/IntegrationTests/appsettings.json` has the API's addresses in `ClientsOptions`, one URL per

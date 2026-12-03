@@ -667,19 +667,6 @@ public partial class Tests
     }
 
     [Test]
-    [DependsOn(nameof(ItemDelete_Valid_Success))]
-    [DependsOn(nameof(ItemAdd_Valid_Success))]
-    public async Task CustomerDelete_WhenHaveSeller_Fail()
-    {
-        Guid id = CustomerTestDataSources.SavedCustomers[CustomerTestDataSources.Emails().First()].Id;
-
-        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _customerClient.Delete(id)))!.Error!;
-
-        ErrorModel expectedError = new("Validation failure", $"Can not delete (please clear all dependants) or update (item not found): invoice_customers_id", HttpStatusCode.BadRequest);
-        await expectedError.CheckErrors(error);
-    }
-
-    [Test]
     [DependsOn(nameof(CustomerDelete_Valid_Success))]
     [DependsOn(nameof(CustomerUpdate_Valid_Success), [typeof(string)])]
     public async Task CustomerGetAll_Valid_Success()

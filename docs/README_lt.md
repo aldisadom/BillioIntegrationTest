@@ -53,6 +53,12 @@ Su API, kurią paleidote patys:
 dotnet test BillioIntegrationTest.sln
 ```
 
+Norėdami testuoti dar nepaskelbtus klientus, laikykite `BillerContracts` kopiją šalia šios
+(`../BillerContracts`) ir šios repozitorijos šaknyje sukurkite tuščią failą `.local-contracts` (git
+jo neseka): tada testai kompiliuojami su `../BillerContracts/Clients`, o ne su NuGet paketu.
+Ištrynus jį, vėl naudojamas paketas; CI visada naudoja paketą. Failas `.local-contracts` Biller
+šaknyje tą patį daro API testų aplinkoje (Biller README, „Vietinis BillerContracts“).
+
 ## Konfigūracija
 
 `src/IntegrationTests/appsettings.json` turi API adresus skiltyje `ClientsOptions`, po vieną URL kiekvienam
