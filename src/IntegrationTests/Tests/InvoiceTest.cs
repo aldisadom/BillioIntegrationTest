@@ -2656,7 +2656,8 @@ public partial class Tests
     }
 
     // An id that exists nowhere gets the same 400 as another owner's: an unknown user owns no seller,
-    // an unknown seller no customer, and so on
+    // an unknown seller no customer, and so on. In the message, {user}, {seller}, {customer} and {item}
+    // stand for the request's ids, the unknown one included
     [Test]
     [DependsOn(nameof(InvoiceGetAll_Valid_Success))]
     [DependsOn(nameof(InvoiceGetAllForCustomer_Valid_Success))]
@@ -2665,28 +2666,35 @@ public partial class Tests
     [DependsOn(nameof(InvoiceGetAllForSeller_PagePastTheLast_ReturnsLastPage))]
     [DependsOn(nameof(InvoiceGetAllForSeller_NegativePage_ReturnsFirstPage))]
     [DependsOn(nameof(InvoiceGetAllForUser_Valid_Success))]
-    public async Task InvoiceAdd_UnknownIds_Fail()
+    [Arguments(InvoiceAddId.User, "Seller id {seller} is invalid for user id {user}")]
+    [Arguments(InvoiceAddId.Seller, "Seller id {seller} is invalid for user id {user}")]
+    [Arguments(InvoiceAddId.Customer, "Customer id {customer} is invalid for seller id {seller}")]
+    [Arguments(InvoiceAddId.Item, "Items id {item} is invalid for customer id {customer}")]
+    [DisplayName("Invoice add, unknown $unknown id")]
+    public async Task InvoiceAdd_UnknownId_Fail(InvoiceAddId unknown, string expectedMessage)
     {
-        var (sellerId, alfaId, _) = await AddOwnSellerWithCustomers("Ghost");
+        var (sellerId, alfaId, _) = await AddOwnSellerWithCustomers("No" + unknown);
         Guid userId = (await _sellerClient.Get(sellerId)).UserId;
         Guid itemId = (await _itemClient.Add(new ItemAddRequest { SellerId = sellerId, Name = "Needle", Price = 5, Quantity = 9999 })).Id;
+        InvoiceAddRequest request = NewCustomerInvoice(userId, sellerId, alfaId, [(itemId, null)]);
+
         Guid unknownId = Guid.NewGuid();
-
-        List<(InvoiceAddRequest Request, string ExpectedMessage)> invoiceAddCases =
-        [
-            (NewCustomerInvoice(unknownId, sellerId, alfaId, [(itemId, null)]), $"Seller id {sellerId} is invalid for user id {unknownId}"),
-            (NewCustomerInvoice(userId, unknownId, alfaId, [(itemId, null)]), $"Seller id {unknownId} is invalid for user id {userId}"),
-            (NewCustomerInvoice(userId, sellerId, unknownId, [(itemId, null)]), $"Customer id {unknownId} is invalid for seller id {sellerId}"),
-            (NewCustomerInvoice(userId, sellerId, alfaId, [(unknownId, null)]), $"Items id {unknownId} is invalid for customer id {alfaId}"),
-        ];
-
-        foreach (var (request, expectedMessage) in invoiceAddCases)
+        switch (unknown)
         {
-            ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Add(request)))!.Error!;
-
-            await new ErrorModel("Validation failure", expectedMessage, HttpStatusCode.BadRequest).CheckErrors(error);
+            case InvoiceAddId.User: request.UserId = unknownId; break;
+            case InvoiceAddId.Seller: request.SellerId = unknownId; break;
+            case InvoiceAddId.Customer: request.CustomerId = unknownId; break;
+            case InvoiceAddId.Item: request.Items[0].Id = unknownId; break;
         }
 
+        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Add(request)))!.Error!;
+
+        string message = expectedMessage
+            .Replace("{user}", request.UserId.ToString())
+            .Replace("{seller}", request.SellerId.ToString())
+            .Replace("{customer}", request.CustomerId.ToString())
+            .Replace("{item}", request.Items[0].Id.ToString());
+        await new ErrorModel("Validation failure", message, HttpStatusCode.BadRequest).CheckErrors(error);
         await Assert.That((await _invoiceClient.Get(new InvoiceGetRequest { SellerId = sellerId })).Invoices).IsEmpty();
     }
 
