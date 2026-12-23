@@ -38,6 +38,9 @@ public static class InvoiceTestDataSources
         yield return "Invoice 4";
     }
 
+    // In place of an email or item name: an id that exists nowhere
+    public const string Unknown = "Unknown";
+
     public static string User0 = "TheSpider@spymaster.com";
     public static string User1 = "ThreeEyedRaven@winterfell.com";
 
@@ -319,6 +322,61 @@ public static class InvoiceTestDataSources
                 CreatedDate = new DateOnly(2024, 1, 1)
             }
         };
+        // An unknown user owns no seller, so it gets the same 400 as another user's seller
+        yield return () => new()
+        {
+            TestName = "Unknown user id",
+            Error = new ErrorModel()
+            {
+                StatusCode = HttpStatusCode.BadRequest,
+                Message = "Validation failure",
+                ExtendedMessage = "Change me"
+            },
+            Data = new()
+            {
+                UserEmail = Unknown,
+                SellerEmail = User0_Seller0,
+                CustomerEmail = User0_Seller0_Customer0,
+                Items =
+                [
+                    new (){
+                        Name = User0_Seller0_Customer0_Item0,
+                        Quantity = 10,
+                        Comments = "New"
+                    },
+                ],
+                Comments = "Invoice com",
+                DueDate = new DateOnly(2024, 1, 1).AddDays(5),
+                CreatedDate = new DateOnly(2024, 1, 1)
+            }
+        };
+        yield return () => new()
+        {
+            TestName = "Unknown seller id",
+            Error = new ErrorModel()
+            {
+                StatusCode = HttpStatusCode.BadRequest,
+                Message = "Validation failure",
+                ExtendedMessage = "Change me"
+            },
+            Data = new()
+            {
+                UserEmail = User0,
+                SellerEmail = Unknown,
+                CustomerEmail = User0_Seller0_Customer0,
+                Items =
+                [
+                    new (){
+                        Name = User0_Seller0_Customer0_Item0,
+                        Quantity = 10,
+                        Comments = "New"
+                    },
+                ],
+                Comments = "Invoice com",
+                DueDate = new DateOnly(2024, 1, 1).AddDays(5),
+                CreatedDate = new DateOnly(2024, 1, 1)
+            }
+        };
         yield return () => new()
         {
             TestName = "Invalid seller id",
@@ -375,6 +433,33 @@ public static class InvoiceTestDataSources
                         Name = User0_Seller0_Customer0_Item1,
                         Quantity = 15,
                         Comments = "Old"
+                    },
+                ],
+                Comments = "Invoice com",
+                DueDate = new DateOnly(2024, 1, 1).AddDays(5),
+                CreatedDate = new DateOnly(2024, 1, 1)
+            }
+        };
+        yield return () => new()
+        {
+            TestName = "Unknown customer id",
+            Error = new ErrorModel()
+            {
+                StatusCode = HttpStatusCode.BadRequest,
+                Message = "Validation failure",
+                ExtendedMessage = "Change me"
+            },
+            Data = new()
+            {
+                UserEmail = User0,
+                SellerEmail = User0_Seller0,
+                CustomerEmail = Unknown,
+                Items =
+                [
+                    new (){
+                        Name = User0_Seller0_Customer0_Item0,
+                        Quantity = 10,
+                        Comments = "New"
                     },
                 ],
                 Comments = "Invoice com",
@@ -448,6 +533,38 @@ public static class InvoiceTestDataSources
                 SellerEmail = User0_Seller0,
                 CustomerEmail = User0_Seller0_Customer0,
                 Items = [],
+                Comments = "Invoice com",
+                DueDate = new DateOnly(2024, 1, 1).AddDays(5),
+                CreatedDate = new DateOnly(2024, 1, 1)
+            }
+        };
+        yield return () => new()
+        {
+            TestName = "Unknown item id",
+            Error = new ErrorModel()
+            {
+                StatusCode = HttpStatusCode.BadRequest,
+                Message = "Validation failure",
+                ExtendedMessage = "Change me"
+            },
+            Data = new()
+            {
+                UserEmail = User0,
+                SellerEmail = User0_Seller0,
+                CustomerEmail = User0_Seller0_Customer0,
+                Items =
+                [
+                    new (){
+                        Name = User0_Seller0_Customer0_Item0,
+                        Quantity = 10,
+                        Comments = "New"
+                    },
+                    new (){
+                        Name = Unknown,
+                        Quantity = 15,
+                        Comments = "Old"
+                    },
+                ],
                 Comments = "Invoice com",
                 DueDate = new DateOnly(2024, 1, 1).AddDays(5),
                 CreatedDate = new DateOnly(2024, 1, 1)
@@ -1477,7 +1594,7 @@ public partial class Tests
 
         var itemList = invoiceModel.Items?.Select(i => new InvoiceItemRequest()
         {
-            Id = InvoiceTestDataSources.SavedItems[i.Name].Id,
+            Id = SavedId(InvoiceTestDataSources.SavedItems, i.Name, ii => ii.Id),
             Quantity = i.Quantity,
             Comments = i.Comments
         }
@@ -1485,15 +1602,9 @@ public partial class Tests
 
         InvoiceAddRequest addRequest = new()
         {
-            UserId = string.IsNullOrEmpty(invoiceModel.UserEmail)
-                ? Guid.Empty
-                : InvoiceTestDataSources.SavedUsers[invoiceModel.UserEmail].Id,
-            SellerId = string.IsNullOrEmpty(invoiceModel.SellerEmail)
-                ? Guid.Empty
-                : InvoiceTestDataSources.SavedSellers[invoiceModel.SellerEmail].Id,
-            CustomerId = string.IsNullOrEmpty(invoiceModel.CustomerEmail)
-                ? Guid.Empty
-                : InvoiceTestDataSources.SavedCustomers[invoiceModel.CustomerEmail].Id,
+            UserId = SavedId(InvoiceTestDataSources.SavedUsers, invoiceModel.UserEmail, u => u.Id),
+            SellerId = SavedId(InvoiceTestDataSources.SavedSellers, invoiceModel.SellerEmail, s => s.Id),
+            CustomerId = SavedId(InvoiceTestDataSources.SavedCustomers, invoiceModel.CustomerEmail, c => c.Id),
             Items = itemList!,
             Comments = invoiceModel.Comments,
             DueDate = invoiceModel.DueDate,
@@ -1502,17 +1613,27 @@ public partial class Tests
 
         ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Add(addRequest)))!.Error!;
 
-        if (testCase.TestName == "Invalid seller id")
+        if (testCase.TestName is "Invalid seller id" or "Unknown user id" or "Unknown seller id")
             testCase.Error.ExtendedMessage = $"Seller id {addRequest.SellerId} is invalid for user id {addRequest.UserId}";
-        else if (testCase.TestName == "Invalid customer id")
+        else if (testCase.TestName is "Invalid customer id" or "Unknown customer id")
             testCase.Error.ExtendedMessage = $"Customer id {addRequest.CustomerId} is invalid for seller id {addRequest.SellerId}";
         else if (testCase.TestName == "Invalid items id")
             testCase.Error.ExtendedMessage = $"Items id {addRequest.Items[1].Id} {addRequest.Items[2].Id} is invalid for customer id {addRequest.CustomerId}";
+        else if (testCase.TestName == "Unknown item id")
+            testCase.Error.ExtendedMessage = $"Items id {addRequest.Items[1].Id} is invalid for customer id {addRequest.CustomerId}";
         else if (testCase.TestName == "Invalid item quantity")
             testCase.Error.ExtendedMessage = $"Please provide quantity that should > 0 for {addRequest.Items[1].Id}";
 
         await testCase.CheckErrors(error);
     }
+
+    // The saved row's id; no key gives no id, InvoiceTestDataSources.Unknown an id that exists nowhere
+    private static Guid SavedId<T>(ConcurrentDictionary<string, T> saved, string key, Func<T, Guid> id) => key switch
+    {
+        "" => Guid.Empty,
+        InvoiceTestDataSources.Unknown => Guid.NewGuid(),
+        _ => id(saved[key])
+    };
 
     [Test]
     [DependsOn(nameof(InvoiceAddMultipleToSameCustomer_Valid_Success))]
@@ -2653,49 +2774,6 @@ public partial class Tests
         await AssertSingleLine(await GetInvoice(invoiceId), ownItemId, "Horn", 7m, 2, null, 1);
 
         await _invoiceClient.Delete(invoiceId);
-    }
-
-    // An id that exists nowhere gets the same 400 as another owner's: an unknown user owns no seller,
-    // an unknown seller no customer, and so on. In the message, {user}, {seller}, {customer} and {item}
-    // stand for the request's ids, the unknown one included
-    [Test]
-    [DependsOn(nameof(InvoiceGetAll_Valid_Success))]
-    [DependsOn(nameof(InvoiceGetAllForCustomer_Valid_Success))]
-    [DependsOn(nameof(InvoiceGetAllForSeller_Valid_Success))]
-    [DependsOn(nameof(InvoiceGetAllForSeller_PagesOfOne_Success))]
-    [DependsOn(nameof(InvoiceGetAllForSeller_PagePastTheLast_ReturnsLastPage))]
-    [DependsOn(nameof(InvoiceGetAllForSeller_NegativePage_ReturnsFirstPage))]
-    [DependsOn(nameof(InvoiceGetAllForUser_Valid_Success))]
-    [Arguments(InvoiceAddId.User, "Seller id {seller} is invalid for user id {user}")]
-    [Arguments(InvoiceAddId.Seller, "Seller id {seller} is invalid for user id {user}")]
-    [Arguments(InvoiceAddId.Customer, "Customer id {customer} is invalid for seller id {seller}")]
-    [Arguments(InvoiceAddId.Item, "Items id {item} is invalid for customer id {customer}")]
-    [DisplayName("Invoice add, unknown $unknown id")]
-    public async Task InvoiceAdd_UnknownId_Fail(InvoiceAddId unknown, string expectedMessage)
-    {
-        var (sellerId, alfaId, _) = await AddOwnSellerWithCustomers("No" + unknown);
-        Guid userId = (await _sellerClient.Get(sellerId)).UserId;
-        Guid itemId = (await _itemClient.Add(new ItemAddRequest { SellerId = sellerId, Name = "Needle", Price = 5, Quantity = 9999 })).Id;
-        InvoiceAddRequest request = NewCustomerInvoice(userId, sellerId, alfaId, [(itemId, null)]);
-
-        Guid unknownId = Guid.NewGuid();
-        switch (unknown)
-        {
-            case InvoiceAddId.User: request.UserId = unknownId; break;
-            case InvoiceAddId.Seller: request.SellerId = unknownId; break;
-            case InvoiceAddId.Customer: request.CustomerId = unknownId; break;
-            case InvoiceAddId.Item: request.Items[0].Id = unknownId; break;
-        }
-
-        ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Add(request)))!.Error!;
-
-        string message = expectedMessage
-            .Replace("{user}", request.UserId.ToString())
-            .Replace("{seller}", request.SellerId.ToString())
-            .Replace("{customer}", request.CustomerId.ToString())
-            .Replace("{item}", request.Items[0].Id.ToString());
-        await new ErrorModel("Validation failure", message, HttpStatusCode.BadRequest).CheckErrors(error);
-        await Assert.That((await _invoiceClient.Get(new InvoiceGetRequest { SellerId = sellerId })).Invoices).IsEmpty();
     }
 
     // Turning "customers only" on lists the customers whose invoices use the item, so those invoices

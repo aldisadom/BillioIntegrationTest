@@ -58,12 +58,3 @@ public record InvoiceStatusChangeTestModel
     public InvoiceStatus Status { get; set; }
 }
 
-// The id of an invoice add request that a test replaces with one that exists nowhere
-public enum InvoiceAddId
-{
-    User,
-    Seller,
-    Customer,
-    Item
-}
-
