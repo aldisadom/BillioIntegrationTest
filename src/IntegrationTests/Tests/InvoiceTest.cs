@@ -2655,6 +2655,41 @@ public partial class Tests
         await _invoiceClient.Delete(invoiceId);
     }
 
+    // An id that exists nowhere gets the same 400 as another owner's: an unknown user owns no seller,
+    // an unknown seller no customer, and so on
+    [Test]
+    [DependsOn(nameof(InvoiceGetAll_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForCustomer_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_Valid_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagesOfOne_Success))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_PagePastTheLast_ReturnsLastPage))]
+    [DependsOn(nameof(InvoiceGetAllForSeller_NegativePage_ReturnsFirstPage))]
+    [DependsOn(nameof(InvoiceGetAllForUser_Valid_Success))]
+    public async Task InvoiceAdd_UnknownIds_Fail()
+    {
+        var (sellerId, alfaId, _) = await AddOwnSellerWithCustomers("Ghost");
+        Guid userId = (await _sellerClient.Get(sellerId)).UserId;
+        Guid itemId = (await _itemClient.Add(new ItemAddRequest { SellerId = sellerId, Name = "Needle", Price = 5, Quantity = 9999 })).Id;
+        Guid unknownId = Guid.NewGuid();
+
+        List<(InvoiceAddRequest Request, string ExpectedMessage)> invoiceAddCases =
+        [
+            (NewCustomerInvoice(unknownId, sellerId, alfaId, [(itemId, null)]), $"Seller id {sellerId} is invalid for user id {unknownId}"),
+            (NewCustomerInvoice(userId, unknownId, alfaId, [(itemId, null)]), $"Seller id {unknownId} is invalid for user id {userId}"),
+            (NewCustomerInvoice(userId, sellerId, unknownId, [(itemId, null)]), $"Customer id {unknownId} is invalid for seller id {sellerId}"),
+            (NewCustomerInvoice(userId, sellerId, alfaId, [(unknownId, null)]), $"Items id {unknownId} is invalid for customer id {alfaId}"),
+        ];
+
+        foreach (var (request, expectedMessage) in invoiceAddCases)
+        {
+            ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _invoiceClient.Add(request)))!.Error!;
+
+            await new ErrorModel("Validation failure", expectedMessage, HttpStatusCode.BadRequest).CheckErrors(error);
+        }
+
+        await Assert.That((await _invoiceClient.Get(new InvoiceGetRequest { SellerId = sellerId })).Invoices).IsEmpty();
+    }
+
     // Turning "customers only" on lists the customers whose invoices use the item, so those invoices
     // stay editable, each with the item's price as its override (so no invoice changes)
     [Test]
