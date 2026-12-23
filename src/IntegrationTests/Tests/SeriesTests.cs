@@ -220,7 +220,7 @@ public partial class Tests
         if (testCase.Error.ExtendedMessage == "Change me")
             testCase.Error.ExtendedMessage = testCase.Error.StatusCode == HttpStatusCode.NotFound
                 ? $"Invoice seller:{addRequest.SellerId} not found"
-                : $"Series {addRequest.Name} already exists for seller id {addRequest.SellerId}";
+                : "Key is already used: series";
 
         await testCase.CheckErrors(error);
     }
@@ -286,7 +286,7 @@ public partial class Tests
         if (testCase.Error.ExtendedMessage == "Change me")
             testCase.Error.ExtendedMessage = testCase.Error.StatusCode == HttpStatusCode.NotFound
                 ? $"Invoice series:{updateRequest.Id} not found"
-                : $"Series {updateRequest.Name} already exists for seller id {SellerTestDataSources.SavedSellers[stored.SellerEmail].Id}";
+                : "Key is already used: series";
 
         await testCase.CheckErrors(error);
 
@@ -335,7 +335,7 @@ public partial class Tests
 
         ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _seriesClient.Delete(seriesId)))!.Error!;
 
-        ErrorModel expectedError = new("Validation failure", $"Series id {seriesId} is used by customers or invoices", HttpStatusCode.BadRequest);
+        ErrorModel expectedError = new("Validation failure", "Can not delete (please clear all dependants) or update (item not found): customers_series_id", HttpStatusCode.BadRequest);
         await expectedError.CheckErrors(error);
     }
 
