@@ -56,5 +56,6 @@ public record InvoiceStatusChangeTestModel
 {
     public InvoiceStatus StartStatus { get; set; }
     public InvoiceStatus Status { get; set; }
+    public InvoiceStatus StatusAfterEdit { get; set; }
 }
 
