@@ -92,7 +92,7 @@ public static class SeriesTestDataSources
         yield return () => new()
         {
             TestName = "Name already used by the seller",
-            Error = new("Validation failure", "Change me", HttpStatusCode.BadRequest),
+            Error = new("Validation failure", "Key is already used: series", HttpStatusCode.BadRequest),
             Data = new() { SellerEmail = SellerTestDataSources.Emails().First(), Name = "LL" }
         };
     }
@@ -138,7 +138,7 @@ public static class SeriesTestDataSources
         yield return () => new()
         {
             TestName = "Name used by another series of the seller",
-            Error = new("Validation failure", "Change me", HttpStatusCode.BadRequest),
+            Error = new("Validation failure", "Key is already used: series", HttpStatusCode.BadRequest),
             Data = new() { Name = "LL", NextNumber = 1 }
         };
     }
@@ -218,9 +218,7 @@ public partial class Tests
         ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _seriesClient.Add(addRequest)))!.Error!;
 
         if (testCase.Error.ExtendedMessage == "Change me")
-            testCase.Error.ExtendedMessage = testCase.Error.StatusCode == HttpStatusCode.NotFound
-                ? $"Invoice seller:{addRequest.SellerId} not found"
-                : $"Series {addRequest.Name} already exists for seller id {addRequest.SellerId}";
+            testCase.Error.ExtendedMessage = $"Invoice seller:{addRequest.SellerId} not found";
 
         await testCase.CheckErrors(error);
     }
@@ -284,9 +282,7 @@ public partial class Tests
         ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _seriesClient.Update(updateRequest)))!.Error!;
 
         if (testCase.Error.ExtendedMessage == "Change me")
-            testCase.Error.ExtendedMessage = testCase.Error.StatusCode == HttpStatusCode.NotFound
-                ? $"Invoice series:{updateRequest.Id} not found"
-                : $"Series {updateRequest.Name} already exists for seller id {SellerTestDataSources.SavedSellers[stored.SellerEmail].Id}";
+            testCase.Error.ExtendedMessage = $"Invoice series:{updateRequest.Id} not found";
 
         await testCase.CheckErrors(error);
 
@@ -335,7 +331,7 @@ public partial class Tests
 
         ErrorModel error = (await Assert.ThrowsAsync<ClientAPIException>(() => _seriesClient.Delete(seriesId)))!.Error!;
 
-        ErrorModel expectedError = new("Validation failure", $"Series id {seriesId} is used by customers or invoices", HttpStatusCode.BadRequest);
+        ErrorModel expectedError = new("Validation failure", "Can not delete (please clear all dependants) or update (item not found): customers_series_id", HttpStatusCode.BadRequest);
         await expectedError.CheckErrors(error);
     }
 

@@ -3197,9 +3197,9 @@ public partial class Tests
             await Assert.That(oldInvoiceAfterCustomerEdit.Comments).IsEqualTo(invoices[0].Comments);
             await Assert.That(oldInvoiceAfterCustomerEdit.Status).IsEqualTo(invoices[0].Status);
 
-            // A series with invoices can't be deleted.
+            // A series its customer and invoices use can't be deleted; the customer's foreign key answers.
             error = (await Assert.ThrowsAsync<ClientAPIException>(() => _seriesClient.Delete(series.Id)))!.Error!;
-            expectedError = new("Validation failure", $"Series id {series.Id} is used by customers or invoices", HttpStatusCode.BadRequest);
+            expectedError = new("Validation failure", "Can not delete (please clear all dependants) or update (item not found): customers_series_id", HttpStatusCode.BadRequest);
             await expectedError.CheckErrors(error);
 
             // Invoices created at the same time get different, consecutive numbers.
