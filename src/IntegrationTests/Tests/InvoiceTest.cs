@@ -977,9 +977,9 @@ public static class InvoiceTestDataSources
 
     public static IEnumerable<Func<TestCaseModel<InvoiceStatusChangeTestModel>>> UpdateStatusData()
     {
-        yield return () => new() { TestName = "Status payed to send", Data = new() { StartStatus = InvoiceStatus.Payed, Status = InvoiceStatus.Send } };
-        yield return () => new() { TestName = "Status send to payed", Data = new() { StartStatus = InvoiceStatus.Send, Status = InvoiceStatus.Payed } };
-        yield return () => new() { TestName = "Status send to created", Data = new() { StartStatus = InvoiceStatus.Send, Status = InvoiceStatus.Created } };
+        yield return () => new() { TestName = "Status payed to send", Data = new() { StartStatus = InvoiceStatus.Payed, Status = InvoiceStatus.Send, StatusAfterEdit = InvoiceStatus.Created } };
+        yield return () => new() { TestName = "Status send to payed", Data = new() { StartStatus = InvoiceStatus.Send, Status = InvoiceStatus.Payed, StatusAfterEdit = InvoiceStatus.Payed } };
+        yield return () => new() { TestName = "Status send to created", Data = new() { StartStatus = InvoiceStatus.Send, Status = InvoiceStatus.Created, StatusAfterEdit = InvoiceStatus.Created } };
     }
 
     public static IEnumerable<Func<TestCaseError<InvoiceStatus>>> UpdateStatusDataInvalid()
@@ -2131,12 +2131,12 @@ public partial class Tests
         await AssertInvoiceDataUnchanged(getResponse, added);
 
         InvoiceUpdateRequest updateRequest = UpdateRequestFromInvoice(getResponse);
-        updateRequest.Comments = "Editing keeps the status";
+        updateRequest.Comments = "Editing sets an unpaid invoice back to Created";
 
         await _invoiceClient.Update(updateRequest);
 
         getResponse = await GetInvoice(added.Id);
-        await Assert.That(getResponse.Status).IsEqualTo(statusChange.Status);
+        await Assert.That(getResponse.Status).IsEqualTo(statusChange.StatusAfterEdit);
         await Assert.That(getResponse.Comments).IsEqualTo(updateRequest.Comments);
         await AssertInvoiceDataUnchanged(getResponse, added);
 
