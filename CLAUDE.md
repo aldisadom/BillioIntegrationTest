@@ -4,8 +4,8 @@ End-to-end tests for the Biller API: TUnit tests that call a running Biller stac
 
 ## Running
 - The safe way is Biller's throwaway test stack (`README.md`, "Run"): it has its own database and ports.
-- Against an API you started yourself: `docker compose up -d --build` in `../Biller` (API at
-  http://localhost:8090), then `dotnet test BillioIntegrationTest.sln`. That deletes the data of that stack.
+- Against an API you started yourself: `docker compose up -d --build` in `../Biller`, which needs
+  Biller's `.env` (Biller's README, "Secrets") (API at http://localhost:8090), then `dotnet test BillioIntegrationTest.sln`. That deletes the data of that stack.
 - The tests delete **all** data through the API before and after the run (`Tests/TestPreparation.cs`).
   Never point them at production.
 - CI clones the Biller branch with the same name as this branch, or Biller master if there isn't

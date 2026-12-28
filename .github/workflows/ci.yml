@@ -44,6 +44,15 @@ jobs:
             git clone "$BILLER_REPO" ${{ env.API_COMPOSE_DIR }}
           fi
 
+      - name: Write the throwaway .env of the compose stack
+        working-directory: ${{ env.API_COMPOSE_DIR }}
+        run: |
+          {
+            echo "BILLER_DB_PASSWORD=ci-database-password"
+            echo "BILLER_PGADMIN_PASSWORD=ci-pgadmin-password"
+            echo "BILLER_PEPPER=ci-pepper"
+          } > .env
+
       - name: Start services
         working-directory: ${{ env.API_COMPOSE_DIR }}
         env:
